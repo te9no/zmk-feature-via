@@ -1,0 +1,54 @@
+menuconfig ZMK_FEATURE_VIA
+    bool "VIA support (Raw HID)"
+    select USB_DEVICE_HID
+    select SETTINGS
+    select ZMK_BEHAVIOR_LOCAL_IDS
+    select ZMK_KEYMAP_SETTINGS_STORAGE
+    default n
+    help
+      Enable a VIA-compatible Raw HID endpoint for runtime keymap updates.
+
+if ZMK_FEATURE_VIA
+
+module = ZMK_FEATURE_VIA
+module-str = zmk_feature_via
+source "subsys/logging/Kconfig.template.log_config"
+
+config USB_HID_DEVICE_COUNT
+    default 2
+
+config ZMK_VIA_HID_USAGE_PAGE
+    hex "VIA Raw HID Usage Page"
+    default 0xFF60
+
+config ZMK_VIA_HID_USAGE
+    hex "VIA Raw HID Usage"
+    default 0x61
+
+config ZMK_VIA_REPORT_SIZE
+    int "VIA Raw HID Report Size"
+    default 32
+
+config ZMK_VIA_REPORT_QUEUE_SIZE
+    int "VIA report queue depth"
+    default 4
+
+config ZMK_VIA_HID_DEVICE
+    string "VIA HID device name"
+    default "HID_1"
+
+config ZMK_VIA_PROTOCOL_VERSION
+    hex "VIA protocol version"
+    default 0x000C
+
+config ZMK_VIA_FIRMWARE_VERSION
+    hex "VIA firmware version"
+    default 0x00000000
+
+config ZMK_VIA_AUTOSAVE
+    bool "Persist keymap changes on each update"
+    default y
+    help
+      When enabled, save keymap changes to settings after each key update.
+
+endif # ZMK_FEATURE_VIA

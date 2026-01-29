@@ -1,0 +1,6 @@
+name: zmk-feature-via
+build:
+  cmake: .
+  kconfig: Kconfig
+  settings:
+    dts_root: .
