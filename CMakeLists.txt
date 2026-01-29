@@ -6,6 +6,7 @@ if(CONFIG_ZMK_FEATURE_VIA)
   target_sources(app PRIVATE
     src/via.c
     src/usb_hid.c
+    src/vial_defs.c
   )
 
   target_include_directories(app PRIVATE include)

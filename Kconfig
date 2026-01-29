@@ -45,6 +45,29 @@ config ZMK_VIA_FIRMWARE_VERSION
     hex "VIA firmware version"
     default 0x00000000
 
+config ZMK_VIAL_PROTOCOL_VERSION
+    hex "Vial protocol version"
+    default 0x00000006
+
+config ZMK_VIAL_KEYBOARD_UID
+    hex "Vial keyboard UID (64-bit)"
+    default 0x0000000000000000
+    help
+      64-bit unique ID returned to Vial. Override the weak UID symbol for per-keyboard values.
+
+config ZMK_VIAL_KEYBOARD_DEF_SIZE
+    int "Vial keyboard definition size (bytes)"
+    default 0
+    help
+      Size of the Vial keyboard definition blob. Override the weak definition symbol to
+      provide the actual data.
+
+config ZMK_VIAL_INSECURE
+    bool "Disable Vial unlock (always unlocked)"
+    default n
+    help
+      If enabled, the Vial unlock state is always true.
+
 config ZMK_VIA_AUTOSAVE
     bool "Persist keymap changes on each update"
     default y
