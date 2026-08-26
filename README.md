@@ -12,12 +12,16 @@ The module currently supports Pipette's initial connection and basic keymap edit
 - Per-key and bulk keymap writes with optional settings persistence
 - Vial keyboard UID and XZ-compressed `vial.json` transfer
 - Vial unlock commands, or an always-unlocked development mode
-- `KC_NO`, `KC_TRNS`, and basic keyboard-page HID keycodes, mapped to ZMK
-  `&none`, `&trans`, and `&kp`
+- `KC_NO`, `KC_TRNS`, basic keyboard keys, and common consumer/media keys
+- Round-trip editing for common ZMK behaviors: `&mt`, `&lt`, `&mo`, `&to`, `&tog`,
+  `&sl`, modifier `&sk`, mouse buttons/movement/scrolling, `&caps_word`,
+  `&key_repeat`, `&sys_reset`, and `&bootloader`
+- ZMK-specific `USERxx` mappings for Bluetooth profile controls and Studio Unlock
+- Weak extension hooks for keyboard-specific behaviors
 
 Macros, encoders, lighting, QMK settings, and Vial dynamic entries are not implemented.
-Pipette will show those features as unavailable. Bindings such as hold-taps, layer-taps, and
-consumer-page keys currently appear as `KC_NO`; avoid overwriting them in Pipette.
+Pipette will show those features as unavailable. A custom behavior that has no equivalent
+QMK keycode or keyboard-specific hook appears as `KC_NO`; avoid overwriting such positions.
 
 ## Add the module
 
@@ -91,6 +95,17 @@ physical layout and matrix positions:
 Keep `vendorId` and `productId` consistent with the firmware's USB VID/PID. Flash the VIA
 build to the USB-connected central half, reconnect it by USB, and then open Pipette.
 
+For the built-in ZMK-specific actions, add matching `customKeycodes` entries to `vial.json`
+in this order: BT clear, BT profile 0 through 4, BT clear all, BT next, BT previous, and
+Studio Unlock. Entries use the ordinary Vial shape, for example:
+
+```json
+"customKeycodes": [
+  { "name": "ZMK_BT_CLR", "title": "Clear current Bluetooth profile", "shortName": "BT CLR" },
+  { "name": "ZMK_BT_SEL_0", "title": "Select Bluetooth profile 0", "shortName": "BT 0" }
+]
+```
+
 ## Important integration notes
 
 - The module reserves a second USB HID interface, `HID_1`, and sets
@@ -102,6 +117,8 @@ build to the USB-connected central half, reconnect it by USB, and then open Pipe
   is the default.
 - Protocol 8 or newer deliberately fails the build unless matrix rows and columns are set.
   The default protocol remains 7 for non-Pipette users who only need per-key requests.
+- A keyboard module can override `zmk_via_custom_binding_to_keycode()` and
+  `zmk_via_custom_keycode_to_binding()` to map additional behaviors into its `USERxx` range.
 
 ## Security
 
