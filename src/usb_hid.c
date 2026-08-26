@@ -14,6 +14,9 @@
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
+BUILD_ASSERT(CONFIG_HID_INTERRUPT_EP_MPS >= CONFIG_ZMK_VIA_REPORT_SIZE,
+             "CONFIG_HID_INTERRUPT_EP_MPS must fit a complete VIA HID report");
+
 static const struct device *via_hid_dev;
 
 static K_SEM_DEFINE(hid_sem, 1, 1);
