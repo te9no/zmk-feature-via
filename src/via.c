@@ -18,6 +18,7 @@
 
 #include <dt-bindings/zmk/hid_usage_pages.h>
 #include <dt-bindings/zmk/keys.h>
+#include <dt-bindings/zmk/outputs.h>
 #include <dt-bindings/zmk/pointing.h>
 #include <zmk/hid.h>
 
@@ -68,6 +69,23 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define QMK_KC_WH_UP 0x00F9
 #define QMK_KC_WH_RIGHT 0x00FC
 #endif
+
+enum via_user_keycode_offset {
+    VIA_USER_BT_CLEAR = 0,
+    VIA_USER_BT_PROFILE_0 = 1,
+    VIA_USER_BT_PROFILE_4 = 5,
+    VIA_USER_BT_CLEAR_ALL = 6,
+    VIA_USER_BT_NEXT = 7,
+    VIA_USER_BT_PREVIOUS = 8,
+    VIA_USER_STUDIO_UNLOCK = 9,
+    VIA_USER_KEYBOARD_0 = 10,
+    VIA_USER_CAPS_WORD = 11,
+    VIA_USER_KEY_REPEAT = 12,
+    VIA_USER_OUTPUT_TOGGLE = 13,
+    VIA_USER_OUTPUT_USB = 14,
+    VIA_USER_OUTPUT_BLE = 15,
+    VIA_USER_SYSTEM_RESET = 16,
+};
 
 BUILD_ASSERT(VIA_PROTOCOL_VERSION < 0x0008 ||
                  (CONFIG_ZMK_VIA_MATRIX_ROWS > 0 && CONFIG_ZMK_VIA_MATRIX_COLS > 0),
@@ -156,17 +174,20 @@ static const char *via_mmv_behavior = DEVICE_DT_NAME(DT_NODELABEL(mmv));
 #if DT_NODE_EXISTS(DT_NODELABEL(msc))
 static const char *via_msc_behavior = DEVICE_DT_NAME(DT_NODELABEL(msc));
 #endif
-#if VIAL_PROTOCOL_VERSION >= 6 && DT_NODE_EXISTS(DT_NODELABEL(sys_reset))
+#if DT_NODE_EXISTS(DT_NODELABEL(sys_reset))
 static const char *via_reset_behavior = DEVICE_DT_NAME(DT_NODELABEL(sys_reset));
 #endif
 #if DT_NODE_EXISTS(DT_NODELABEL(bootloader))
 static const char *via_bootloader_behavior = DEVICE_DT_NAME(DT_NODELABEL(bootloader));
 #endif
-#if VIAL_PROTOCOL_VERSION >= 6 && DT_NODE_EXISTS(DT_NODELABEL(caps_word))
+#if DT_NODE_EXISTS(DT_NODELABEL(caps_word))
 static const char *via_caps_word_behavior = DEVICE_DT_NAME(DT_NODELABEL(caps_word));
 #endif
-#if VIAL_PROTOCOL_VERSION >= 6 && DT_NODE_EXISTS(DT_NODELABEL(key_repeat))
+#if DT_NODE_EXISTS(DT_NODELABEL(key_repeat))
 static const char *via_key_repeat_behavior = DEVICE_DT_NAME(DT_NODELABEL(key_repeat));
+#endif
+#if DT_NODE_EXISTS(DT_NODELABEL(out))
+static const char *via_output_behavior = DEVICE_DT_NAME(DT_NODELABEL(out));
 #endif
 #if DT_NODE_EXISTS(DT_NODELABEL(bt))
 static const char *via_bt_behavior = DEVICE_DT_NAME(DT_NODELABEL(bt));
@@ -419,11 +440,13 @@ static uint16_t via_binding_to_keycode(const struct zmk_behavior_binding *bindin
     }
 #endif
 #if DT_NODE_EXISTS(DT_NODELABEL(sys_reset))
-#if VIAL_PROTOCOL_VERSION >= 6
     if (behavior_matches(binding->behavior_dev, via_reset_behavior)) {
+#if VIAL_PROTOCOL_VERSION >= 6
         return QK_REBOOT;
-    }
+#else
+        return QK_KB + VIA_USER_SYSTEM_RESET;
 #endif
+    }
 #endif
 #if DT_NODE_EXISTS(DT_NODELABEL(bootloader))
     if (behavior_matches(binding->behavior_dev, via_bootloader_behavior)) {
@@ -431,18 +454,34 @@ static uint16_t via_binding_to_keycode(const struct zmk_behavior_binding *bindin
     }
 #endif
 #if DT_NODE_EXISTS(DT_NODELABEL(caps_word))
-#if VIAL_PROTOCOL_VERSION >= 6
     if (behavior_matches(binding->behavior_dev, via_caps_word_behavior)) {
+#if VIAL_PROTOCOL_VERSION >= 6
         return QK_CAPS_WORD_TOGGLE;
-    }
+#else
+        return QK_KB + VIA_USER_CAPS_WORD;
 #endif
+    }
 #endif
 #if DT_NODE_EXISTS(DT_NODELABEL(key_repeat))
-#if VIAL_PROTOCOL_VERSION >= 6
     if (behavior_matches(binding->behavior_dev, via_key_repeat_behavior)) {
+#if VIAL_PROTOCOL_VERSION >= 6
         return QK_REPEAT_KEY;
+#else
+        return QK_KB + VIA_USER_KEY_REPEAT;
+#endif
     }
 #endif
+#if DT_NODE_EXISTS(DT_NODELABEL(out))
+    if (behavior_matches(binding->behavior_dev, via_output_behavior)) {
+        switch (binding->param1) {
+        case OUT_TOG:
+            return QK_KB + VIA_USER_OUTPUT_TOGGLE;
+        case OUT_USB:
+            return QK_KB + VIA_USER_OUTPUT_USB;
+        case OUT_BLE:
+            return QK_KB + VIA_USER_OUTPUT_BLE;
+        }
+    }
 #endif
 
     uint16_t custom = zmk_via_custom_binding_to_keycode(binding);
@@ -453,30 +492,30 @@ static uint16_t via_binding_to_keycode(const struct zmk_behavior_binding *bindin
 #if DT_NODE_EXISTS(DT_NODELABEL(bt))
     if (behavior_matches(binding->behavior_dev, via_bt_behavior)) {
         if (binding->param1 == 0 && binding->param2 == 0) {
-            return QK_KB + 0; /* BT clear current profile */
+            return QK_KB + VIA_USER_BT_CLEAR;
         }
         if (binding->param1 == 3 && binding->param2 < 5) {
-            return QK_KB + 1 + binding->param2; /* BT select profile 0..4 */
+            return QK_KB + VIA_USER_BT_PROFILE_0 + binding->param2;
         }
         if (binding->param1 == 4 && binding->param2 == 0) {
-            return QK_KB + 6; /* BT clear all profiles */
+            return QK_KB + VIA_USER_BT_CLEAR_ALL;
         }
         if (binding->param1 == 1 && binding->param2 == 0) {
-            return QK_KB + 7; /* BT next profile */
+            return QK_KB + VIA_USER_BT_NEXT;
         }
         if (binding->param1 == 2 && binding->param2 == 0) {
-            return QK_KB + 8; /* BT previous profile */
+            return QK_KB + VIA_USER_BT_PREVIOUS;
         }
     }
 #endif
 #if DT_NODE_EXISTS(DT_NODELABEL(studio_unlock))
     if (behavior_matches(binding->behavior_dev, via_studio_unlock_behavior)) {
-        return QK_KB + 9;
+        return QK_KB + VIA_USER_STUDIO_UNLOCK;
     }
 #endif
 #if DT_NODE_EXISTS(DT_NODELABEL(tog_ls))
     if (behavior_matches(binding->behavior_dev, via_tog_ls_behavior)) {
-        return QK_KB + 10;
+        return QK_KB + VIA_USER_KEYBOARD_0;
     }
 #endif
 
@@ -646,6 +685,42 @@ static int via_keycode_to_binding(uint16_t keycode, struct zmk_behavior_binding 
     }
 #endif
 
+    if (keycode == QK_KB + VIA_USER_CAPS_WORD) {
+#if DT_NODE_EXISTS(DT_NODELABEL(caps_word))
+        binding->behavior_dev = via_caps_word_behavior;
+        return 0;
+#else
+        return -ENOTSUP;
+#endif
+    }
+    if (keycode == QK_KB + VIA_USER_KEY_REPEAT) {
+#if DT_NODE_EXISTS(DT_NODELABEL(key_repeat))
+        binding->behavior_dev = via_key_repeat_behavior;
+        return 0;
+#else
+        return -ENOTSUP;
+#endif
+    }
+    if (keycode >= QK_KB + VIA_USER_OUTPUT_TOGGLE &&
+        keycode <= QK_KB + VIA_USER_OUTPUT_BLE) {
+#if DT_NODE_EXISTS(DT_NODELABEL(out))
+        static const uint32_t outputs[] = {OUT_TOG, OUT_USB, OUT_BLE};
+        binding->behavior_dev = via_output_behavior;
+        binding->param1 = outputs[keycode - (QK_KB + VIA_USER_OUTPUT_TOGGLE)];
+        return 0;
+#else
+        return -ENOTSUP;
+#endif
+    }
+    if (keycode == QK_KB + VIA_USER_SYSTEM_RESET) {
+#if DT_NODE_EXISTS(DT_NODELABEL(sys_reset))
+        binding->behavior_dev = via_reset_behavior;
+        return 0;
+#else
+        return -ENOTSUP;
+#endif
+    }
+
     uint32_t consumer = qmk_to_consumer_usage(keycode);
     if (consumer != 0) {
         binding->behavior_dev = via_kp_behavior;
@@ -658,17 +733,18 @@ static int via_keycode_to_binding(uint16_t keycode, struct zmk_behavior_binding 
         return custom_ret;
     }
 
-    if (keycode >= QK_KB && keycode <= QK_KB + 8) {
+    if (keycode >= QK_KB + VIA_USER_BT_CLEAR &&
+        keycode <= QK_KB + VIA_USER_BT_PREVIOUS) {
 #if DT_NODE_EXISTS(DT_NODELABEL(bt))
         binding->behavior_dev = via_bt_behavior;
-        if (keycode == QK_KB) {
+        if (keycode == QK_KB + VIA_USER_BT_CLEAR) {
             binding->param1 = 0;
-        } else if (keycode <= QK_KB + 5) {
+        } else if (keycode <= QK_KB + VIA_USER_BT_PROFILE_4) {
             binding->param1 = 3;
-            binding->param2 = keycode - (QK_KB + 1);
-        } else if (keycode == QK_KB + 6) {
+            binding->param2 = keycode - (QK_KB + VIA_USER_BT_PROFILE_0);
+        } else if (keycode == QK_KB + VIA_USER_BT_CLEAR_ALL) {
             binding->param1 = 4;
-        } else if (keycode == QK_KB + 7) {
+        } else if (keycode == QK_KB + VIA_USER_BT_NEXT) {
             binding->param1 = 1;
         } else {
             binding->param1 = 2;
@@ -678,7 +754,7 @@ static int via_keycode_to_binding(uint16_t keycode, struct zmk_behavior_binding 
         return -ENOTSUP;
 #endif
     }
-    if (keycode == QK_KB + 9) {
+    if (keycode == QK_KB + VIA_USER_STUDIO_UNLOCK) {
 #if DT_NODE_EXISTS(DT_NODELABEL(studio_unlock))
         binding->behavior_dev = via_studio_unlock_behavior;
         return 0;
@@ -686,7 +762,7 @@ static int via_keycode_to_binding(uint16_t keycode, struct zmk_behavior_binding 
         return -ENOTSUP;
 #endif
     }
-    if (keycode == QK_KB + 10) {
+    if (keycode == QK_KB + VIA_USER_KEYBOARD_0) {
 #if DT_NODE_EXISTS(DT_NODELABEL(tog_ls))
         binding->behavior_dev = via_tog_ls_behavior;
         return 0;

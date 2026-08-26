@@ -16,7 +16,8 @@ The module currently supports Pipette's initial connection and basic keymap edit
 - Round-trip editing for common ZMK behaviors: `&mt`, `&lt`, `&mo`, `&to`, `&tog`,
   `&sl`, modifier `&sk`, mouse buttons/movement/scrolling, `&caps_word`,
   `&key_repeat`, `&sys_reset`, and `&bootloader`
-- ZMK-specific `USERxx` mappings for Bluetooth profile controls and Studio Unlock
+- ZMK-specific `USERxx` mappings for Bluetooth profile controls, Studio Unlock,
+  Caps Word, Key Repeat, output selection, and system reset
 - Weak extension hooks for keyboard-specific behaviors
 
 Macros, encoders, lighting, QMK settings, and Vial dynamic entries are not implemented.
@@ -96,8 +97,9 @@ Keep `vendorId` and `productId` consistent with the firmware's USB VID/PID. Flas
 build to the USB-connected central half, reconnect it by USB, and then open Pipette.
 
 For the built-in ZMK-specific actions, add matching `customKeycodes` entries to `vial.json`
-in this order: BT clear, BT profile 0 through 4, BT clear all, BT next, BT previous, and
-Studio Unlock. Entries use the ordinary Vial shape, for example:
+in this order: BT clear, BT profile 0 through 4, BT clear all, BT next, BT previous,
+Studio Unlock, one keyboard-specific entry, Caps Word, Key Repeat, output toggle, USB
+output, Bluetooth output, and system reset. Entries use the ordinary Vial shape, for example:
 
 ```json
 "customKeycodes": [
