@@ -9,6 +9,10 @@ if(CONFIG_ZMK_FEATURE_VIA)
     src/vial_defs.c
   )
 
+  if(CONFIG_ZMK_VIAL_NATIVE_CLIENT)
+    target_sources(app PRIVATE src/vial_usb_serial.c)
+  endif()
+
   target_include_directories(app PRIVATE include)
 
   if(NOT "${CONFIG_ZMK_VIAL_KEYBOARD_DEF_PATH}" STREQUAL "")

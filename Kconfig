@@ -68,8 +68,9 @@ config ZMK_VIAL_PROTOCOL_VERSION
     hex "Vial protocol version"
     default 0x00000001
     help
-      This module currently implements the Vial v1 feature set. Do not advertise
-      v4+ unless dynamic entries and QMK settings are implemented by an extension.
+      This module implements the Vial v1 feature set, plus v2 advanced macros
+      when ZMK_VIAL_RUNTIME_MACROS is enabled. Do not advertise v4+ unless
+      dynamic entries and QMK settings are implemented by an extension.
 
 config ZMK_VIAL_KEYBOARD_UID
     hex "Vial keyboard UID (64-bit)"
@@ -96,6 +97,35 @@ config ZMK_VIAL_INSECURE
     default n
     help
       If enabled, the Vial unlock state is always true.
+
+config ZMK_VIAL_NATIVE_CLIENT
+    bool "Advertise compatibility with the native Vial client"
+    default n
+    help
+      Keep the configured USB serial number instead of replacing it with the
+      hardware ID. Set USB_DEVICE_SN to "vial:f64c2b3c" so the native Vial
+      client can discover the keyboard without a separately downloaded VIA
+      definition.
+
+config ZMK_VIAL_RUNTIME_MACROS
+    bool "Bridge Vial macros to ZMK runtime macros"
+    depends on ZMK_RUNTIME_MACRO
+    default n
+    help
+      Expose the runtime macro slots through Vial's macro editor. This supports
+      Vial v2 text, tap, key-down, key-up, and delay actions.
+
+config ZMK_VIAL_MACRO_COUNT
+    int "Number of Vial macro slots"
+    depends on ZMK_VIAL_RUNTIME_MACROS
+    default 8
+    range 1 16
+
+config ZMK_VIAL_MACRO_BUFFER_SIZE
+    int "Vial macro transfer buffer size"
+    depends on ZMK_VIAL_RUNTIME_MACROS
+    default 512
+    range 32 2048
 
 config ZMK_VIA_AUTOSAVE
     bool "Persist keymap changes on each update"

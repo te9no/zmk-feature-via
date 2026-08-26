@@ -52,18 +52,28 @@ central half's `.conf` file. Replace the dimensions and UID with values for your
 CONFIG_ZMK_FEATURE_VIA=y
 CONFIG_HID_INTERRUPT_EP_MPS=32
 
-# Pipette uses VIA bulk keymap reads; protocol 12 is tested.
-CONFIG_ZMK_VIA_PROTOCOL_VERSION=0x000C
+# Protocol 9 works with both the native Vial client and Pipette bulk keymap reads.
+CONFIG_ZMK_VIA_PROTOCOL_VERSION=0x0009
 CONFIG_ZMK_VIA_MATRIX_ROWS=5
 CONFIG_ZMK_VIA_MATRIX_COLS=12
 
-# Keep this below v4 until dynamic entries are implemented.
-CONFIG_ZMK_VIAL_PROTOCOL_VERSION=0x00000001
+# Protocol 2 enables advanced macros; keep this below v4 until dynamic entries exist.
+CONFIG_ZMK_VIAL_PROTOCOL_VERSION=0x00000002
 CONFIG_ZMK_VIAL_KEYBOARD_UID=0x123456789ABCDEF0
 CONFIG_ZMK_VIAL_KEYBOARD_DEF_PATH="vial.json"
 
 # Suitable while bringing up a keyboard. See Security below before distributing firmware.
 CONFIG_ZMK_VIAL_INSECURE=y
+
+# Let the native Vial client discover the embedded definition.
+CONFIG_ZMK_VIAL_NATIVE_CLIENT=y
+CONFIG_USB_DEVICE_SN="vial:f64c2b3c"
+
+# Optional: expose ZMK runtime-macro slots in Vial/Pipette.
+CONFIG_ZMK_RUNTIME_MACRO=y
+CONFIG_ZMK_VIAL_RUNTIME_MACROS=y
+CONFIG_ZMK_VIAL_MACRO_COUNT=8
+CONFIG_ZMK_VIAL_MACRO_BUFFER_SIZE=512
 ```
 
 The HID interrupt endpoint must carry a complete 32-byte VIA report. Zephyr's
@@ -75,6 +85,10 @@ configuration at build time; set `CONFIG_HID_INTERRUPT_EP_MPS=32` as shown.
 `matrix.cols` values in `vial.json`. Use a unique, nonzero 64-bit UID for each keyboard
 design. The module minifies and XZ-compresses the JSON at build time, so no generated C file
 is needed.
+
+`ZMK_VIAL_NATIVE_CLIENT` preserves the configured USB serial number instead of Zephyr's
+hardware-derived value. Native Vial uses the `vial:f64c2b3c` marker to discover keyboards
+whose definition is embedded in firmware.
 
 A minimal definition has this shape; the `layouts.keymap` array must describe the actual
 physical layout and matrix positions:

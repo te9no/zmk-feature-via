@@ -4,6 +4,8 @@
  * Minimal subset of VIA protocol commands to enable runtime keymap updates.
  */
 
+#include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #include <zephyr/device.h>
@@ -23,6 +25,10 @@
 #include <zmk/hid.h>
 
 #include <zmk/via.h>
+
+#if IS_ENABLED(CONFIG_ZMK_VIAL_RUNTIME_MACROS)
+#include <cormoran/zmk/runtime_macro.h>
+#endif
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -47,6 +53,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define QK_CAPS_WORD_TOGGLE 0x7C73
 #define QK_REPEAT_KEY 0x7C79
 #define QK_KB 0x7E00
+#define QK_MACRO 0x7700
 
 #define QMK_KC_MS_UP 0x00CD
 #define QMK_KC_BTN1 0x00D1
@@ -62,6 +69,7 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define QK_ONE_SHOT_MOD 0x5500
 #define QK_BOOT 0x5C00
 #define QK_KB 0x5F80
+#define QK_MACRO 0x5F12
 
 #define QMK_KC_MS_UP 0x00F0
 #define QMK_KC_BTN1 0x00F4
@@ -197,6 +205,9 @@ static const char *via_studio_unlock_behavior = DEVICE_DT_NAME(DT_NODELABEL(stud
 #endif
 #if DT_NODE_EXISTS(DT_NODELABEL(tog_ls))
 static const char *via_tog_ls_behavior = DEVICE_DT_NAME(DT_NODELABEL(tog_ls));
+#endif
+#if IS_ENABLED(CONFIG_ZMK_VIAL_RUNTIME_MACROS) && DT_NODE_EXISTS(DT_NODELABEL(rmacro))
+static const char *via_runtime_macro_behavior = DEVICE_DT_NAME(DT_NODELABEL(rmacro));
 #endif
 
 static bool vial_unlocked;
@@ -349,6 +360,13 @@ static uint16_t via_binding_to_keycode(const struct zmk_behavior_binding *bindin
     if (behavior_matches(binding->behavior_dev, via_trans_behavior)) {
         return 0x0001;
     }
+
+#if IS_ENABLED(CONFIG_ZMK_VIAL_RUNTIME_MACROS) && DT_NODE_EXISTS(DT_NODELABEL(rmacro))
+    if (behavior_matches(binding->behavior_dev, via_runtime_macro_behavior) &&
+        binding->param1 < CONFIG_ZMK_VIAL_MACRO_COUNT) {
+        return QK_MACRO + binding->param1;
+    }
+#endif
 
     if (behavior_matches(binding->behavior_dev, via_kp_behavior)) {
         uint32_t usage = binding->param1;
@@ -538,6 +556,14 @@ static int via_keycode_to_binding(uint16_t keycode, struct zmk_behavior_binding 
         binding->behavior_dev = via_trans_behavior;
         return 0;
     }
+
+#if IS_ENABLED(CONFIG_ZMK_VIAL_RUNTIME_MACROS) && DT_NODE_EXISTS(DT_NODELABEL(rmacro))
+    if (keycode >= QK_MACRO && keycode < QK_MACRO + CONFIG_ZMK_VIAL_MACRO_COUNT) {
+        binding->behavior_dev = via_runtime_macro_behavior;
+        binding->param1 = keycode - QK_MACRO;
+        return 0;
+    }
+#endif
 
     if (keycode > 0x00FF && keycode < 0x2000) {
         uint8_t mods = qmk_mod_mask_to_zmk(keycode >> 8);
@@ -1003,6 +1029,521 @@ static int via_set_keymap_buffer(uint16_t offset, uint8_t size, const uint8_t *s
     return 0;
 }
 
+#if IS_ENABLED(CONFIG_ZMK_VIAL_RUNTIME_MACROS)
+
+#define VIAL_MACRO_PREFIX 0x01
+#define VIAL_MACRO_TAP 0x01
+#define VIAL_MACRO_DOWN 0x02
+#define VIAL_MACRO_UP 0x03
+#define VIAL_MACRO_DELAY 0x04
+#define VIAL_MACRO_EXT_TAP 0x05
+#define VIAL_MACRO_EXT_DOWN 0x06
+#define VIAL_MACRO_EXT_UP 0x07
+
+BUILD_ASSERT(CONFIG_ZMK_VIAL_PROTOCOL_VERSION >= 2,
+             "Runtime macro bridging requires Vial protocol 2+");
+BUILD_ASSERT(CONFIG_ZMK_VIAL_MACRO_COUNT <= CONFIG_ZMK_RUNTIME_MACRO_COUNT,
+             "Vial macro count must not exceed the ZMK runtime macro count");
+
+static uint8_t vial_macro_staging[CONFIG_ZMK_VIAL_MACRO_BUFFER_SIZE];
+static uint16_t vial_macro_staging_size;
+static uint8_t vial_macro_snapshot[CONFIG_ZMK_VIAL_MACRO_BUFFER_SIZE];
+static bool vial_macro_snapshot_valid;
+
+static int vial_macro_emit_byte(uint8_t *dest, size_t capacity, size_t *offset, uint8_t value) {
+    if (*offset >= capacity) {
+        return -ENOSPC;
+    }
+    dest[(*offset)++] = value;
+    return 0;
+}
+
+static int vial_macro_emit_uvar(uint8_t *dest, size_t capacity, size_t *offset, uint32_t value) {
+    do {
+        uint8_t byte = value & 0x7f;
+        value >>= 7;
+        if (value != 0) {
+            byte |= 0x80;
+        }
+        int ret = vial_macro_emit_byte(dest, capacity, offset, byte);
+        if (ret < 0) {
+            return ret;
+        }
+    } while (value != 0);
+    return 0;
+}
+
+static int vial_macro_read_uvar(const uint8_t *source, size_t size, size_t *offset,
+                                uint32_t *value) {
+    uint32_t result = 0;
+    uint8_t shift = 0;
+    while (*offset < size && shift <= 28) {
+        uint8_t byte = source[(*offset)++];
+        if (shift == 28 && (byte & 0xf0) != 0) {
+            return -EINVAL;
+        }
+        result |= (uint32_t)(byte & 0x7f) << shift;
+        if ((byte & 0x80) == 0) {
+            *value = result;
+            return 0;
+        }
+        shift += 7;
+    }
+    return -EINVAL;
+}
+
+static int vial_macro_ascii_to_packed(uint8_t ch, uint8_t *packed) {
+    bool shifted = false;
+    uint8_t usage = 0;
+
+    if (ch >= 'a' && ch <= 'z') {
+        usage = 0x04 + (ch - 'a');
+    } else if (ch >= 'A' && ch <= 'Z') {
+        usage = 0x04 + (ch - 'A');
+        shifted = true;
+    } else if (ch >= '1' && ch <= '9') {
+        usage = 0x1e + (ch - '1');
+    } else {
+        switch (ch) {
+        case '0': usage = 0x27; break;
+        case '\n': usage = 0x28; break;
+        case '\t': usage = 0x2b; break;
+        case ' ': usage = 0x2c; break;
+        case '-': usage = 0x2d; break;
+        case '_': usage = 0x2d; shifted = true; break;
+        case '=': usage = 0x2e; break;
+        case '+': usage = 0x2e; shifted = true; break;
+        case '[': usage = 0x2f; break;
+        case '{': usage = 0x2f; shifted = true; break;
+        case ']': usage = 0x30; break;
+        case '}': usage = 0x30; shifted = true; break;
+        case '\\': usage = 0x31; break;
+        case '|': usage = 0x31; shifted = true; break;
+        case ';': usage = 0x33; break;
+        case ':': usage = 0x33; shifted = true; break;
+        case '\'': usage = 0x34; break;
+        case '"': usage = 0x34; shifted = true; break;
+        case '`': usage = 0x35; break;
+        case '~': usage = 0x35; shifted = true; break;
+        case ',': usage = 0x36; break;
+        case '<': usage = 0x36; shifted = true; break;
+        case '.': usage = 0x37; break;
+        case '>': usage = 0x37; shifted = true; break;
+        case '/': usage = 0x38; break;
+        case '?': usage = 0x38; shifted = true; break;
+        case '!': usage = 0x1e; shifted = true; break;
+        case '@': usage = 0x1f; shifted = true; break;
+        case '#': usage = 0x20; shifted = true; break;
+        case '$': usage = 0x21; shifted = true; break;
+        case '%': usage = 0x22; shifted = true; break;
+        case '^': usage = 0x23; shifted = true; break;
+        case '&': usage = 0x24; shifted = true; break;
+        case '*': usage = 0x25; shifted = true; break;
+        case '(': usage = 0x26; shifted = true; break;
+        case ')': usage = 0x27; shifted = true; break;
+        default: return -ENOTSUP;
+        }
+    }
+
+    *packed = usage | (shifted ? 0x80 : 0);
+    return 0;
+}
+
+static int vial_macro_emit_packed_tap(uint8_t *dest, size_t capacity, size_t *offset,
+                                      uint8_t packed) {
+    int ret = vial_macro_emit_byte(dest, capacity, offset,
+                                   ZMK_RUNTIME_MACRO_OP_KEY_TAP_SEQUENCE);
+    if (ret < 0) {
+        return ret;
+    }
+    ret = vial_macro_emit_uvar(dest, capacity, offset, 1);
+    if (ret < 0) {
+        return ret;
+    }
+    return vial_macro_emit_byte(dest, capacity, offset, packed);
+}
+
+static int vial_macro_emit_binding(uint8_t *dest, size_t capacity, size_t *offset,
+                                   uint8_t opcode, uint16_t keycode) {
+    struct zmk_behavior_binding binding;
+    int ret = via_keycode_to_binding(keycode, &binding);
+    if (ret < 0) {
+        return ret;
+    }
+
+    if (opcode == ZMK_RUNTIME_MACRO_OP_TAP &&
+        behavior_matches(binding.behavior_dev, via_kp_behavior)) {
+        uint8_t packed;
+        if (zmk_runtime_macro_pack_key_tap(binding.param1, &packed) == 0) {
+            return vial_macro_emit_packed_tap(dest, capacity, offset, packed);
+        }
+    }
+
+    zmk_behavior_local_id_t behavior_id = zmk_behavior_get_local_id(binding.behavior_dev);
+    if (behavior_id == UINT16_MAX) {
+        return -ENODEV;
+    }
+
+    ret = vial_macro_emit_byte(dest, capacity, offset, opcode);
+    if (ret < 0) {
+        return ret;
+    }
+    ret = vial_macro_emit_uvar(dest, capacity, offset, behavior_id);
+    if (ret < 0) {
+        return ret;
+    }
+    ret = vial_macro_emit_uvar(dest, capacity, offset, binding.param1);
+    if (ret < 0) {
+        return ret;
+    }
+    return vial_macro_emit_uvar(dest, capacity, offset, binding.param2);
+}
+
+static int vial_macro_to_runtime(const uint8_t *source, size_t source_size, uint8_t *dest,
+                                 size_t capacity, size_t *dest_size) {
+    size_t in_offset = 0;
+    size_t out_offset = 0;
+    int ret = vial_macro_emit_byte(dest, capacity, &out_offset, ZMK_RUNTIME_MACRO_FORMAT_VERSION);
+    if (ret < 0) {
+        return ret;
+    }
+
+    while (in_offset < source_size) {
+        uint8_t byte = source[in_offset++];
+        if (byte != VIAL_MACRO_PREFIX) {
+            uint8_t packed;
+            ret = vial_macro_ascii_to_packed(byte, &packed);
+            if (ret < 0) {
+                return ret;
+            }
+            ret = vial_macro_emit_packed_tap(dest, capacity, &out_offset, packed);
+            if (ret < 0) {
+                return ret;
+            }
+            continue;
+        }
+
+        if (in_offset >= source_size) {
+            return -EINVAL;
+        }
+        uint8_t action = source[in_offset++];
+        if (action == VIAL_MACRO_DELAY) {
+            if (in_offset + 2 > source_size || source[in_offset] == 0 ||
+                source[in_offset + 1] == 0) {
+                return -EINVAL;
+            }
+            uint32_t delay = (source[in_offset] - 1U) +
+                             (uint32_t)(source[in_offset + 1] - 1U) * 255U;
+            in_offset += 2;
+            ret = vial_macro_emit_byte(dest, capacity, &out_offset,
+                                       ZMK_RUNTIME_MACRO_OP_DELAY);
+            if (ret < 0) {
+                return ret;
+            }
+            ret = vial_macro_emit_uvar(dest, capacity, &out_offset, delay);
+            if (ret < 0) {
+                return ret;
+            }
+            continue;
+        }
+
+        uint8_t opcode;
+        uint16_t keycode;
+        if (action >= VIAL_MACRO_TAP && action <= VIAL_MACRO_UP) {
+            if (in_offset >= source_size) {
+                return -EINVAL;
+            }
+            opcode = action == VIAL_MACRO_TAP ? ZMK_RUNTIME_MACRO_OP_TAP :
+                     action == VIAL_MACRO_DOWN ? ZMK_RUNTIME_MACRO_OP_DOWN :
+                                                 ZMK_RUNTIME_MACRO_OP_UP;
+            keycode = source[in_offset++];
+        } else if (action >= VIAL_MACRO_EXT_TAP && action <= VIAL_MACRO_EXT_UP) {
+            if (in_offset + 2 > source_size) {
+                return -EINVAL;
+            }
+            opcode = action == VIAL_MACRO_EXT_TAP ? ZMK_RUNTIME_MACRO_OP_TAP :
+                     action == VIAL_MACRO_EXT_DOWN ? ZMK_RUNTIME_MACRO_OP_DOWN :
+                                                     ZMK_RUNTIME_MACRO_OP_UP;
+            keycode = source[in_offset] | ((uint16_t)source[in_offset + 1] << 8);
+            in_offset += 2;
+            if (keycode > 0xff00) {
+                keycode = (keycode & 0xff) << 8;
+            }
+        } else {
+            return -ENOTSUP;
+        }
+
+        ret = vial_macro_emit_binding(dest, capacity, &out_offset, opcode, keycode);
+        if (ret < 0) {
+            return ret;
+        }
+    }
+
+    ret = zmk_runtime_macro_validate_encoded(dest, out_offset);
+    if (ret < 0) {
+        return ret;
+    }
+    *dest_size = out_offset;
+    return 0;
+}
+
+static int vial_macro_emit_keycode(uint8_t *dest, size_t capacity, size_t *offset,
+                                   uint8_t opcode, uint16_t keycode) {
+    if (keycode == 0) {
+        return -ENOTSUP;
+    }
+    uint8_t action = opcode == ZMK_RUNTIME_MACRO_OP_TAP ? VIAL_MACRO_TAP :
+                     opcode == ZMK_RUNTIME_MACRO_OP_DOWN ? VIAL_MACRO_DOWN : VIAL_MACRO_UP;
+    int ret = vial_macro_emit_byte(dest, capacity, offset, VIAL_MACRO_PREFIX);
+    if (ret < 0) {
+        return ret;
+    }
+    if (keycode <= UINT8_MAX) {
+        ret = vial_macro_emit_byte(dest, capacity, offset, action);
+        if (ret < 0) {
+            return ret;
+        }
+        return vial_macro_emit_byte(dest, capacity, offset, keycode);
+    }
+
+    uint16_t encoded_keycode = keycode;
+    if ((encoded_keycode & 0xff) == 0) {
+        encoded_keycode = 0xff00 | (encoded_keycode >> 8);
+    }
+    ret = vial_macro_emit_byte(dest, capacity, offset, action + 4);
+    if (ret < 0) {
+        return ret;
+    }
+    ret = vial_macro_emit_byte(dest, capacity, offset, encoded_keycode & 0xff);
+    if (ret < 0) {
+        return ret;
+    }
+    return vial_macro_emit_byte(dest, capacity, offset, encoded_keycode >> 8);
+}
+
+static int vial_macro_runtime_to_vial(const uint8_t *source, size_t source_size, uint8_t *dest,
+                                      size_t capacity, size_t *dest_size) {
+    if (source_size == 0 || source[0] != ZMK_RUNTIME_MACRO_FORMAT_VERSION) {
+        return -EINVAL;
+    }
+    size_t in_offset = 1;
+    size_t out_offset = 0;
+
+    while (in_offset < source_size) {
+        uint8_t opcode = source[in_offset++];
+        if (opcode == ZMK_RUNTIME_MACRO_OP_DELAY) {
+            uint32_t delay;
+            int ret = vial_macro_read_uvar(source, source_size, &in_offset, &delay);
+            if (ret < 0 || delay > 65024U) {
+                return ret < 0 ? ret : -ERANGE;
+            }
+            ret = vial_macro_emit_byte(dest, capacity, &out_offset, VIAL_MACRO_PREFIX);
+            if (ret < 0) return ret;
+            ret = vial_macro_emit_byte(dest, capacity, &out_offset, VIAL_MACRO_DELAY);
+            if (ret < 0) return ret;
+            ret = vial_macro_emit_byte(dest, capacity, &out_offset, (delay % 255U) + 1U);
+            if (ret < 0) return ret;
+            ret = vial_macro_emit_byte(dest, capacity, &out_offset, (delay / 255U) + 1U);
+            if (ret < 0) return ret;
+            continue;
+        }
+
+        if (opcode == ZMK_RUNTIME_MACRO_OP_KEY_TAP_SEQUENCE) {
+            uint32_t count;
+            int ret = vial_macro_read_uvar(source, source_size, &in_offset, &count);
+            if (ret < 0 || count > source_size - in_offset) {
+                return ret < 0 ? ret : -EINVAL;
+            }
+            for (uint32_t i = 0; i < count; i++) {
+                uint32_t usage;
+                ret = zmk_runtime_macro_unpack_key_tap(source[in_offset++], &usage);
+                if (ret < 0) return ret;
+                struct zmk_behavior_binding binding = {
+                    .behavior_dev = via_kp_behavior,
+                    .param1 = usage,
+                };
+                ret = vial_macro_emit_keycode(dest, capacity, &out_offset,
+                                              ZMK_RUNTIME_MACRO_OP_TAP,
+                                              via_binding_to_keycode(&binding));
+                if (ret < 0) return ret;
+            }
+            continue;
+        }
+
+        if (opcode != ZMK_RUNTIME_MACRO_OP_TAP && opcode != ZMK_RUNTIME_MACRO_OP_DOWN &&
+            opcode != ZMK_RUNTIME_MACRO_OP_UP) {
+            return -ENOTSUP;
+        }
+        uint32_t behavior_id;
+        uint32_t param1;
+        uint32_t param2;
+        int ret = vial_macro_read_uvar(source, source_size, &in_offset, &behavior_id);
+        if (ret < 0) return ret;
+        ret = vial_macro_read_uvar(source, source_size, &in_offset, &param1);
+        if (ret < 0) return ret;
+        ret = vial_macro_read_uvar(source, source_size, &in_offset, &param2);
+        if (ret < 0 || behavior_id > UINT16_MAX) return ret < 0 ? ret : -ERANGE;
+
+        const char *behavior = zmk_behavior_find_behavior_name_from_local_id(behavior_id);
+        if (!behavior) return -ENODEV;
+        struct zmk_behavior_binding binding = {
+            .behavior_dev = behavior,
+            .param1 = param1,
+            .param2 = param2,
+        };
+        ret = vial_macro_emit_keycode(dest, capacity, &out_offset, opcode,
+                                      via_binding_to_keycode(&binding));
+        if (ret < 0) return ret;
+    }
+
+    *dest_size = out_offset;
+    return 0;
+}
+
+static int vial_macro_name_for_slot(uint32_t slot, char *name, size_t capacity, bool create) {
+    int ret = zmk_runtime_macro_name_for_slot(slot, name, capacity);
+    if (ret == 0 || !create) {
+        return ret;
+    }
+    if (ret != -ENOENT) {
+        return ret;
+    }
+
+    int written = snprintf(name, capacity, "Vial %u", slot);
+    if (written < 0 || (size_t)written >= capacity) {
+        return -ENOSPC;
+    }
+    const uint8_t empty[] = {ZMK_RUNTIME_MACRO_FORMAT_VERSION};
+    uint32_t created_slot;
+    ret = zmk_runtime_macro_create(name, empty, sizeof(empty),
+                                   ZMK_CUSTOM_SETTING_WRITE_MODE_PERSIST, &created_slot);
+    if (ret < 0) {
+        return ret;
+    }
+    return created_slot == slot ? 0 : -EIO;
+}
+
+static int vial_macro_build_snapshot(void) {
+    memset(vial_macro_snapshot, 0, sizeof(vial_macro_snapshot));
+    size_t out_offset = 0;
+    uint8_t encoded[CONFIG_ZMK_RUNTIME_MACRO_MAX_BYTES];
+
+    for (uint32_t slot = 0; slot < CONFIG_ZMK_VIAL_MACRO_COUNT; slot++) {
+        char name[CONFIG_ZMK_RUNTIME_MACRO_NAME_MAX_LEN + 1];
+        int ret = vial_macro_name_for_slot(slot, name, sizeof(name), false);
+        if (ret == 0) {
+            size_t encoded_size;
+            ret = zmk_runtime_macro_read(name, encoded, sizeof(encoded), &encoded_size);
+            if (ret == 0) {
+                size_t macro_size;
+                ret = vial_macro_runtime_to_vial(encoded, encoded_size,
+                                                  &vial_macro_snapshot[out_offset],
+                                                  sizeof(vial_macro_snapshot) - out_offset,
+                                                  &macro_size);
+                if (ret == 0) {
+                    out_offset += macro_size;
+                } else {
+                    LOG_WRN("Vial could not export runtime macro slot %u: %d", slot, ret);
+                }
+            }
+        }
+        if (out_offset >= sizeof(vial_macro_snapshot)) {
+            return -ENOSPC;
+        }
+        vial_macro_snapshot[out_offset++] = 0;
+    }
+
+    vial_macro_snapshot_valid = true;
+    return 0;
+}
+
+static int vial_macro_sync_staging(void) {
+    size_t offset = 0;
+    uint8_t encoded[CONFIG_ZMK_RUNTIME_MACRO_MAX_BYTES];
+
+    for (uint32_t slot = 0; slot < CONFIG_ZMK_VIAL_MACRO_COUNT; slot++) {
+        size_t end = offset;
+        while (end < vial_macro_staging_size && vial_macro_staging[end] != 0) {
+            end++;
+        }
+        if (end >= vial_macro_staging_size) {
+            return -EAGAIN;
+        }
+
+        size_t encoded_size;
+        int ret = vial_macro_to_runtime(&vial_macro_staging[offset], end - offset, encoded,
+                                        sizeof(encoded), &encoded_size);
+        if (ret < 0) {
+            return ret;
+        }
+
+        char name[CONFIG_ZMK_RUNTIME_MACRO_NAME_MAX_LEN + 1];
+        ret = vial_macro_name_for_slot(slot, name, sizeof(name), true);
+        if (ret < 0) {
+            return ret;
+        }
+        ret = zmk_runtime_macro_write(name, encoded, encoded_size,
+                                      ZMK_CUSTOM_SETTING_WRITE_MODE_PERSIST);
+        if (ret < 0) {
+            return ret;
+        }
+        offset = end + 1;
+    }
+
+    vial_macro_snapshot_valid = false;
+    return 0;
+}
+
+static int vial_macro_get_buffer(uint16_t offset, uint8_t size, uint8_t *dest) {
+    if ((size_t)offset + size > sizeof(vial_macro_snapshot)) {
+        return -EINVAL;
+    }
+    if (offset == 0 || !vial_macro_snapshot_valid) {
+        int ret = vial_macro_build_snapshot();
+        if (ret < 0) {
+            return ret;
+        }
+    }
+    memcpy(dest, &vial_macro_snapshot[offset], size);
+    return 0;
+}
+
+static int vial_macro_set_buffer(uint16_t offset, uint8_t size, const uint8_t *source) {
+    if ((size_t)offset + size > sizeof(vial_macro_staging)) {
+        return -EINVAL;
+    }
+    if (offset == 0) {
+        memset(vial_macro_staging, 0, sizeof(vial_macro_staging));
+        vial_macro_staging_size = 0;
+    }
+    memcpy(&vial_macro_staging[offset], source, size);
+    vial_macro_staging_size = MAX(vial_macro_staging_size, offset + size);
+
+    uint32_t terminators = 0;
+    for (uint16_t i = 0; i < vial_macro_staging_size; i++) {
+        if (vial_macro_staging[i] == 0) {
+            terminators++;
+        }
+    }
+    return terminators >= CONFIG_ZMK_VIAL_MACRO_COUNT ? vial_macro_sync_staging() : 0;
+}
+
+static int vial_macro_reset(void) {
+    const uint8_t empty[] = {ZMK_RUNTIME_MACRO_FORMAT_VERSION};
+    for (uint32_t slot = 0; slot < CONFIG_ZMK_VIAL_MACRO_COUNT; slot++) {
+        char name[CONFIG_ZMK_RUNTIME_MACRO_NAME_MAX_LEN + 1];
+        int ret = vial_macro_name_for_slot(slot, name, sizeof(name), true);
+        if (ret < 0) return ret;
+        ret = zmk_runtime_macro_write(name, empty, sizeof(empty),
+                                      ZMK_CUSTOM_SETTING_WRITE_MODE_PERSIST);
+        if (ret < 0) return ret;
+    }
+    vial_macro_snapshot_valid = false;
+    return 0;
+}
+
+#endif /* CONFIG_ZMK_VIAL_RUNTIME_MACROS */
+
 int zmk_via_process_report(const uint8_t *in_report, size_t len, uint8_t *out_report,
                            size_t out_len) {
     if (!in_report || !out_report) {
@@ -1084,11 +1625,44 @@ int zmk_via_process_report(const uint8_t *in_report, size_t len, uint8_t *out_re
         out_report[1] = ZMK_KEYMAP_LAYERS_LEN;
         break;
     case VIA_ID_DYNAMIC_KEYMAP_MACRO_GET_COUNT:
+#if IS_ENABLED(CONFIG_ZMK_VIAL_RUNTIME_MACROS)
+        out_report[1] = CONFIG_ZMK_VIAL_MACRO_COUNT;
+#else
         out_report[1] = 0;
+#endif
         break;
     case VIA_ID_DYNAMIC_KEYMAP_MACRO_GET_BUFFER_SIZE:
+#if IS_ENABLED(CONFIG_ZMK_VIAL_RUNTIME_MACROS)
+        via_write_be16(&out_report[1], CONFIG_ZMK_VIAL_MACRO_BUFFER_SIZE);
+#else
         via_write_be16(&out_report[1], 0);
+#endif
         break;
+#if IS_ENABLED(CONFIG_ZMK_VIAL_RUNTIME_MACROS)
+    case VIA_ID_DYNAMIC_KEYMAP_MACRO_GET_BUFFER: {
+        uint16_t offset = (uint16_t)((in_report[1] << 8) | in_report[2]);
+        uint8_t size = in_report[3];
+        if (size > ZMK_VIA_REPORT_SIZE - 4 ||
+            vial_macro_get_buffer(offset, size, &out_report[4]) != 0) {
+            out_report[0] = VIA_ID_UNHANDLED;
+        }
+        break;
+    }
+    case VIA_ID_DYNAMIC_KEYMAP_MACRO_SET_BUFFER: {
+        uint16_t offset = (uint16_t)((in_report[1] << 8) | in_report[2]);
+        uint8_t size = in_report[3];
+        if (size > ZMK_VIA_REPORT_SIZE - 4 ||
+            vial_macro_set_buffer(offset, size, &in_report[4]) != 0) {
+            out_report[0] = VIA_ID_UNHANDLED;
+        }
+        break;
+    }
+    case VIA_ID_DYNAMIC_KEYMAP_MACRO_RESET:
+        if (vial_macro_reset() != 0) {
+            out_report[0] = VIA_ID_UNHANDLED;
+        }
+        break;
+#endif
     case VIA_ID_DYNAMIC_KEYMAP_GET_KEYCODE: {
         uint8_t layer_index = in_report[1];
         uint8_t row = in_report[2];
