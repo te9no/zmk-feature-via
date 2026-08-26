@@ -58,6 +58,37 @@ K_MSGQ_DEFINE(via_report_msgq, sizeof(struct via_report_msg),
 
 static struct k_work via_work;
 
+static int via_queue_report(const uint8_t *data, size_t len) {
+    if (!data || len != CONFIG_ZMK_VIA_REPORT_SIZE) {
+        return -EINVAL;
+    }
+
+    struct via_report_msg msg = {.len = (uint8_t)len};
+    memcpy(msg.data, data, len);
+
+    if (k_msgq_put(&via_report_msgq, &msg, K_NO_WAIT) != 0) {
+        LOG_WRN("VIA HID: Report queue full");
+        return -ENOMEM;
+    }
+
+    k_work_submit(&via_work);
+    return 0;
+}
+
+static void out_ready_cb(const struct device *dev) {
+    uint8_t data[CONFIG_ZMK_VIA_REPORT_SIZE];
+    uint32_t bytes_read = 0;
+    int ret = hid_int_ep_read(dev, data, sizeof(data), &bytes_read);
+    if (ret != 0) {
+        LOG_WRN("VIA HID: Failed to read OUT report (%d)", ret);
+        return;
+    }
+
+    if (via_queue_report(data, bytes_read) != 0) {
+        LOG_WRN("VIA HID: Invalid OUT report size %u", bytes_read);
+    }
+}
+
 static int get_report_cb(const struct device *dev, struct usb_setup_packet *setup, int32_t *len,
                          uint8_t **data) {
     return -ENOTSUP;
@@ -76,27 +107,21 @@ static int set_report_cb(const struct device *dev, struct usb_setup_packet *setu
         return -EINVAL;
     }
 
-    struct via_report_msg msg = {0};
-    msg.len = (uint8_t)*len;
-    memcpy(msg.data, *data, msg.len);
-
-    if (k_msgq_put(&via_report_msgq, &msg, K_NO_WAIT) != 0) {
-        return -ENOMEM;
-    }
-
-    k_work_submit(&via_work);
-
-    return 0;
+    return via_queue_report(*data, *len);
 }
 
 static const struct hid_ops ops = {
     .int_in_ready = in_ready_cb,
+    .int_out_ready = out_ready_cb,
     .get_report = get_report_cb,
     .set_report = set_report_cb,
 };
 
 static void via_send_report(const uint8_t *report, uint8_t len) {
-    k_sem_take(&hid_sem, K_MSEC(30));
+    if (k_sem_take(&hid_sem, K_MSEC(30)) != 0) {
+        LOG_WRN("VIA HID: Timed out waiting for IN endpoint");
+        return;
+    }
 
     int err = hid_int_ep_write(via_hid_dev, report, len, NULL);
     if (err) {

@@ -28,6 +28,7 @@ config ZMK_VIA_HID_USAGE
 config ZMK_VIA_REPORT_SIZE
     int "VIA Raw HID Report Size"
     default 32
+    range 32 32
 
 config ZMK_VIA_REPORT_QUEUE_SIZE
     int "VIA report queue depth"
@@ -39,7 +40,24 @@ config ZMK_VIA_HID_DEVICE
 
 config ZMK_VIA_PROTOCOL_VERSION
     hex "VIA protocol version"
-    default 0x000C
+    default 0x0007
+    help
+      Protocol 7 uses per-key requests and needs no matrix dimensions. Set this to
+      0x000C after configuring MATRIX_ROWS and MATRIX_COLS to enable bulk transfers.
+
+config ZMK_VIA_MATRIX_ROWS
+    int "VIA matrix row count"
+    default 0
+    range 0 255
+    help
+      Matrix row count from the VIA definition. Required for protocol 8 and newer.
+
+config ZMK_VIA_MATRIX_COLS
+    int "VIA matrix column count"
+    default 0
+    range 0 255
+    help
+      Matrix column count from the VIA definition. Required for protocol 8 and newer.
 
 config ZMK_VIA_FIRMWARE_VERSION
     hex "VIA firmware version"
@@ -47,7 +65,10 @@ config ZMK_VIA_FIRMWARE_VERSION
 
 config ZMK_VIAL_PROTOCOL_VERSION
     hex "Vial protocol version"
-    default 0x00000006
+    default 0x00000001
+    help
+      This module currently implements the Vial v1 feature set. Do not advertise
+      v4+ unless dynamic entries and QMK settings are implemented by an extension.
 
 config ZMK_VIAL_KEYBOARD_UID
     hex "Vial keyboard UID (64-bit)"
@@ -61,6 +82,13 @@ config ZMK_VIAL_KEYBOARD_DEF_SIZE
     help
       Size of the Vial keyboard definition blob. Override the weak definition symbol to
       provide the actual data.
+
+config ZMK_VIAL_KEYBOARD_DEF_PATH
+    string "Path to vial.json"
+    default ""
+    help
+      Absolute path, or a path relative to ZMK_CONFIG, to a Vial keyboard
+      definition. The module compresses and embeds it during CMake configure.
 
 config ZMK_VIAL_INSECURE
     bool "Disable Vial unlock (always unlocked)"

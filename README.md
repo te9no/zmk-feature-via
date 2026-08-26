@@ -1,56 +1,116 @@
 # zmk-feature-via
 
-VIA-compatible Raw HID module for ZMK. This provides a USB HID interface to read/write keymaps at runtime by mapping VIA keycodes to ZMK `&kp` bindings.
+VIA/Vial-compatible Raw HID support for ZMK, with the base protocol needed by
+[Pipette](https://github.com/darakuneko/pipette-desktop).
 
-## Status
-- Implements a minimal subset of the VIA protocol needed for basic keymap editing.
-- Implements the core Vial protocol handshake (`vial_get_keyboard_id`, `vial_get_size`,
-  `vial_get_def`) and unlock commands.
-- Only simple keycodes (`0x0000` or `0x0001`–`0x00FF`) are supported and mapped to `&none` / `&kp`.
-- Other VIA/Vial features (macros, encoders, layout options, QMK settings, dynamic entries)
-  are currently unimplemented.
+## Pipette compatibility
 
-## Enable
-Add to your `prj.conf` (or keyboard `.conf`):
+The module currently supports Pipette's initial connection and basic keymap editing flow:
 
+- Raw HID discovery on usage page `0xFF60`, usage `0x61`
+- VIA protocol version, layer count, and 28-byte bulk keymap reads
+- Per-key and bulk keymap writes with optional settings persistence
+- Vial keyboard UID and XZ-compressed `vial.json` transfer
+- Vial unlock commands, or an always-unlocked development mode
+- `KC_NO`, `KC_TRNS`, and basic keyboard-page HID keycodes, mapped to ZMK
+  `&none`, `&trans`, and `&kp`
+
+Macros, encoders, lighting, QMK settings, and Vial dynamic entries are not implemented.
+Pipette will show those features as unavailable. Bindings such as hold-taps, layer-taps, and
+consumer-page keys currently appear as `KC_NO`; avoid overwriting them in Pipette.
+
+## Add the module
+
+Add the repository to the `projects` section of your ZMK config's `config/west.yml`:
+
+```yaml
+manifest:
+  remotes:
+    - name: te9no
+      url-base: https://github.com/te9no
+  projects:
+    - name: zmk-feature-via
+      remote: te9no
+      revision: main
+  self:
+    path: config
 ```
+
+Pin `revision` to a tested commit for reproducible builds.
+
+## Configure Pipette support
+
+Create a Vial keyboard definition as `config/vial.json`, then add the following to the
+central half's `.conf` file. Replace the dimensions and UID with values for your keyboard.
+
+```ini
 CONFIG_ZMK_FEATURE_VIA=y
-```
 
-Optional overrides:
-```
-CONFIG_ZMK_VIA_HID_USAGE_PAGE=0xFF60
-CONFIG_ZMK_VIA_HID_USAGE=0x61
-CONFIG_ZMK_VIA_REPORT_SIZE=32
-CONFIG_ZMK_VIA_HID_DEVICE="HID_1"
+# Pipette uses VIA bulk keymap reads; protocol 12 is tested.
 CONFIG_ZMK_VIA_PROTOCOL_VERSION=0x000C
-CONFIG_ZMK_VIA_FIRMWARE_VERSION=0x00000000
-CONFIG_ZMK_VIA_AUTOSAVE=y
-CONFIG_ZMK_VIAL_PROTOCOL_VERSION=0x00000006
-CONFIG_ZMK_VIAL_KEYBOARD_UID=0x0011223344556677
-CONFIG_ZMK_VIAL_KEYBOARD_DEF_SIZE=0
-CONFIG_ZMK_VIAL_INSECURE=n
+CONFIG_ZMK_VIA_MATRIX_ROWS=5
+CONFIG_ZMK_VIA_MATRIX_COLS=12
+
+# Keep this below v4 until dynamic entries are implemented.
+CONFIG_ZMK_VIAL_PROTOCOL_VERSION=0x00000001
+CONFIG_ZMK_VIAL_KEYBOARD_UID=0x123456789ABCDEF0
+CONFIG_ZMK_VIAL_KEYBOARD_DEF_PATH="vial.json"
+
+# Suitable while bringing up a keyboard. See Security below before distributing firmware.
+CONFIG_ZMK_VIAL_INSECURE=y
 ```
 
-## Notes
-- This module selects `SETTINGS` and `ZMK_KEYMAP_SETTINGS_STORAGE` to persist changes. If autosave is disabled, changes will be lost on reboot.
-- The VIA HID endpoint uses a second HID interface (`HID_1`). Ensure your board/USB setup supports `CONFIG_USB_HID_DEVICE_COUNT=2`.
-- For keys that are not `&kp` or `&none`, VIA will show `KC_NO`.
-- Vial unlock is handled in firmware without checking physical keypresses yet; enable
-  `CONFIG_ZMK_VIAL_INSECURE` or provide your own unlock logic if you need stricter security.
+`ZMK_VIA_MATRIX_ROWS` and `ZMK_VIA_MATRIX_COLS` must exactly match the `matrix.rows` and
+`matrix.cols` values in `vial.json`. Use a unique, nonzero 64-bit UID for each keyboard
+design. The module minifies and XZ-compresses the JSON at build time, so no generated C file
+is needed.
 
-## Vial definition data
-Vial requires the keyboard definition data to be served by firmware. This module exposes weak
-symbols you can override in your keymap or keyboard code:
+A minimal definition has this shape; the `layouts.keymap` array must describe the actual
+physical layout and matrix positions:
 
-- `zmk_vial_keyboard_uid[8]` (unique ID for your keyboard)
-- `zmk_vial_keyboard_def[]` and `zmk_vial_keyboard_def_size` (binary data from `vial.json`)
-- `zmk_vial_unlock_combo_*` (optional row/col pairs)
+```json
+{
+  "name": "My ZMK Keyboard",
+  "vendorId": "0x2FE3",
+  "productId": "0x0100",
+  "matrix": { "rows": 5, "cols": 12 },
+  "layouts": {
+    "keymap": [
+      { "x": 0, "y": 0, "matrix": [0, 0] }
+    ]
+  }
+}
+```
 
-If you do not override these, the definition size defaults to `0` and Vial will not load your
-layout. A simple way to provide data is to add a small C file in your keymap that defines the
-symbols with the generated Vial definition bytes.
+Keep `vendorId` and `productId` consistent with the firmware's USB VID/PID. Flash the VIA
+build to the USB-connected central half, reconnect it by USB, and then open Pipette.
 
-## Next steps (Vial)
-Implement additional command handlers (custom values, encoders, macros, QMK settings, dynamic
-entries) and expand the keycode translation layer beyond basic HID keycodes.
+## Important integration notes
+
+- The module reserves a second USB HID interface, `HID_1`, and sets
+  `CONFIG_USB_HID_DEVICE_COUNT=2`. It conflicts with another ZMK feature that already owns
+  that interface.
+- Pipette/node-hid sends requests through the interrupt OUT endpoint. This module handles
+  both interrupt OUT and HID control `SET_REPORT` requests.
+- Keymap updates are stored with ZMK keymap settings when `CONFIG_ZMK_VIA_AUTOSAVE=y`, which
+  is the default.
+- Protocol 8 or newer deliberately fails the build unless matrix rows and columns are set.
+  The default protocol remains 7 for non-Pipette users who only need per-key requests.
+
+## Security
+
+`CONFIG_ZMK_VIAL_INSECURE=y` leaves editing permanently unlocked. With the default empty unlock
+combo the module is also unlocked, and its placeholder combo flow does not yet verify physical
+key presses. Do not treat the current unlock mechanism as access control. A keyboard-specific
+implementation must add physical verification before relying on it for security.
+
+## Advanced: provide definition bytes manually
+
+If `CONFIG_ZMK_VIAL_KEYBOARD_DEF_PATH` is empty, keyboard code may override these weak symbols:
+
+- `zmk_vial_keyboard_def[]`
+- `zmk_vial_keyboard_def_size`
+- `zmk_vial_keyboard_uid[8]`
+- `zmk_vial_unlock_combo_*`
+
+The definition must be an XZ-compressed Vial JSON document.
