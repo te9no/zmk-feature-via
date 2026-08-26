@@ -4,6 +4,7 @@ menuconfig ZMK_FEATURE_VIA
     select SETTINGS
     select ZMK_BEHAVIOR_LOCAL_IDS
     select ZMK_KEYMAP_SETTINGS_STORAGE
+    select ZMK_KEYMAP_LAYER_REORDERING
     default n
     help
       Enable a VIA-compatible Raw HID endpoint for runtime keymap updates.
